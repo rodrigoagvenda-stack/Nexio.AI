@@ -440,3 +440,21 @@ export async function listBusy(companyId: number, calendarId: string, start: Dat
   const busy = r.data.calendars?.[calendarId]?.busy ?? []
   return busy.filter((b) => b.start && b.end).map((b) => ({ start: b.start as string, end: b.end as string }))
 }
+
+/** Eventos (titulo e inicio) com `title` no nome, na agenda da empresa. So leitura. Usado pelo Cockpit. */
+export async function listEvents(companyId: number, calendarId: string, start: Date, end: Date, title: string): Promise<{ title: string; start: string; allDay: boolean }[]> {
+  const calendar = await getCalendarClientForCompany(companyId)
+  const plain = (s: string) => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
+  const want = plain(title)
+  const out: { title: string; start: string; allDay: boolean }[] = []
+  let pageToken: string | undefined
+  do {
+    const { data } = await calendar.events.list({ calendarId, timeMin: start.toISOString(), timeMax: end.toISOString(), singleEvents: true, orderBy: 'startTime', maxResults: 2500, pageToken })
+    for (const ev of data.items ?? []) {
+      const at = ev.start?.dateTime ?? ev.start?.date
+      if (ev.status !== 'cancelled' && ev.summary && at && plain(ev.summary).includes(want)) out.push({ title: ev.summary, start: at, allDay: !ev.start?.dateTime })
+    }
+    pageToken = data.nextPageToken ?? undefined
+  } while (pageToken)
+  return out
+}
