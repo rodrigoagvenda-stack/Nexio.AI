@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createClient } from '@/lib/supabase/server'
 import { requireAuth } from '@/lib/auth/require-auth'
 import { rateLimit } from '@/lib/rate-limit'
-import { sendText as waSendText, sendMedia as waSendMedia } from '@/lib/sdr/whatsapp-sender'
+import { markConversationRead, sendText as waSendText, sendMedia as waSendMedia } from '@/lib/sdr/whatsapp-sender'
 import { computeWindowState, canSendFreeform } from '@/lib/sdr/window'
 
 export async function POST(request: NextRequest) {
@@ -123,6 +123,8 @@ export async function POST(request: NextRequest) {
     ])
 
     if (messageError) throw messageError
+    // a equipe respondeu: so agora o lead ve os tiques azuis
+    markConversationRead(Number(companyId), Number(conversationId)).catch(() => {})
 
     return NextResponse.json({ success: true, message: 'Mensagem enviada com sucesso', data: savedMessage })
   } catch (error: any) {

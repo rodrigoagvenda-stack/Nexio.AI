@@ -25,7 +25,8 @@ import { canSendFreeform } from './window'
 import { getWindowStateForConversation, maybeStampFirstCtwaReply } from './window-server'
 import { isWithinBusinessHours, getBusinessHoursSummary } from './business-hours'
 import { findOrCreateCustomer, createCharge, createSubscription, getSubscriptionFirstPaymentUrl, getPixQrCode, type BillingType } from '@/lib/asaas/company-client'
-import { sendText } from './whatsapp-sender'
+import { markConversationRead, sendText } from './whatsapp-sender'
+import { tagIfPatient } from './pacientes'
 import { distributeQueuedConversations } from './distribute'
 import {
   checkAvailableSlots,
@@ -3283,6 +3284,7 @@ async function sendWithHumanDelay(
     }
 
     await saveOutbound(conversationId, ctx, paragraph, supabase, sentMessageId)
+    if (i === 0) markConversationRead(ctx.companyId, Number(conversationId)).catch(() => {})
     enviados = i + 1
     await maybeStampFirstCtwaReply(supabase, conversationId)
 
@@ -4467,14 +4469,8 @@ export async function handleWebhook(companyId: number, body: UazapiWebhookMessag
     const senderName: string = msg?.senderName || body.chat?.wa_contactName || body.message?.senderName || ''
     const senderPhoto: string | undefined = body.chat?.image || body.chat?.imagePreview || undefined
 
-    // Nó "Visualizar mensagem" : marca mensagem como lida (igual ao N8N)
-    if (messageId) {
-      const uazapiMark = createUazapiClient(
-        body.BaseUrl ?? 'https://nexioai.uazapi.com',
-        body.token ?? ''
-      )
-      uazapiMark.markRead(messageId).catch(() => {/* best-effort */})
-    }
+    // Nao marca como lida aqui (03/12/2026): com atendimento humano o lead via os tiques azuis e ficava sem resposta.
+    // Agora so marca quando alguem responde: markConversationRead no envio da IA (sendWithHumanDelay) e no da equipe.
 
     // uazapi (API não oficial, Baileys) : ctwa_clid confirmado por terceiro em
     // comunidade uazapi (não é resposta oficial do suporte deles, então segue
@@ -4529,6 +4525,8 @@ export async function handleWebhook(companyId: number, body: UazapiWebhookMessag
     }
 
     const result = await ingestInboundMessage(evt, supabase)
+    // paciente/cliente (agenda do celular ou etiqueta do WhatsApp Business) nao vira lead novo no Cockpit
+    if (result.conversationId) void tagIfPatient(companyId, Number(result.conversationId), phone, body.chat as unknown as Record<string, unknown>, supabase)
     return result.handled
   } catch (err: any) {
     console.error('[SDR Webhook] Erro:', err)

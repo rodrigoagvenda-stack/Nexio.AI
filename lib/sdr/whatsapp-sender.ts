@@ -155,6 +155,29 @@ async function metaSendTemplate(phoneNumberId: string, token: string, to: string
   return { id: json.messages?.[0]?.id }
 }
 
+/**
+ * Tiques azuis so quando alguem RESPONDE (IA ou equipe), nunca quando a mensagem chega nem quando abrem a conversa.
+ * Marca como lidas as mensagens do lead dos ultimos 3 dias. Repetir num id ja lido nao faz nada.
+ * So uazapi; best-effort: falha aqui nunca derruba o envio.
+ */
+export async function markConversationRead(companyId: number, conversationId: number): Promise<void> {
+  try {
+    const sb = createServiceClient()
+    const { data: cfg } = await sb.from('sdr_configs').select('whatsapp_provider').eq('company_id', companyId).maybeSingle()
+    if (cfg?.whatsapp_provider === 'meta') return
+    const since = new Date(Date.now() - 3 * 86400000).toISOString()
+    const { data } = await sb.from('mensagens_do_whatsapp').select('whatsapp_message_id')
+      .eq('company_id', companyId).eq('id_da_conversacao', conversationId).neq('direcao', 'outbound')
+      .not('whatsapp_message_id', 'is', null).gte('carimbo_de_data_e_hora', since)
+      .order('carimbo_de_data_e_hora', { ascending: false }).limit(50)
+    const ids = (data ?? []).map((m: { whatsapp_message_id: string | null }) => m.whatsapp_message_id).filter((x): x is string => Boolean(x))
+    if (!ids.length) return
+    await (await getUazapiForCompany(companyId)).markRead(ids)
+  } catch (e) {
+    console.warn('[markConversationRead]', companyId, conversationId, e instanceof Error ? e.message : e)
+  }
+}
+
 export async function sendText(input: SendTextInput): Promise<SendResult> {
   const config = await getMetaConfig(input.companyId)
 

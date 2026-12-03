@@ -125,6 +125,8 @@ export interface UazapiWebhookMessage {
     wa_lastMessageType: string
     wa_contactName: string
     wa_name: string
+    /** etiquetas do WhatsApp Business no chat (formato a confirmar em payload real) */
+    wa_label?: string[] | string
     id?: string
     image?: string
     imagePreview?: string
@@ -357,10 +359,20 @@ export class UazapiClient {
     )
   }
 
-  async markRead(messageId: string): Promise<void> {
+  /** Contatos salvos na agenda do celular conectado. */
+  async listContacts(): Promise<unknown> {
+    return this.request('/contacts?contactScope=address_book', { method: 'GET' })
+  }
+
+  /** Etiquetas do WhatsApp Business da instancia. */
+  async listLabels(): Promise<unknown> {
+    return this.request('/labels', { method: 'GET' })
+  }
+
+  async markRead(messageId: string | string[]): Promise<void> {
     await this.request('/message/markread', {
       method: 'POST',
-      body: JSON.stringify({ id: [messageId] }),
+      body: JSON.stringify({ id: Array.isArray(messageId) ? messageId : [messageId] }),
     })
   }
 
