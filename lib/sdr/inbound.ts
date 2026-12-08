@@ -132,6 +132,8 @@ async function ensureConversationAtWebhookTime(
       // logo depois (somar nos dois lugares contava cada mensagem do lead em dobro).
       ultima_mensagem_inbound_at: ts,
       mensagens_recebidas: mensagensRecebidas,
+      // conversa finalizada pela equipe volta pra fila quando o lead escreve de novo (antes ficava fechada e sumia)
+      status_da_conversa: 'aberto',
     }
     // Primeira atribuição ganha : só sobrescreve se ainda não tinha ctwa_clid
     if (ctwaClid && !existing.ctwa_clid) {

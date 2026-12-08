@@ -67,16 +67,20 @@ async function patientLabelIds(companyId: number, names: string[]): Promise<Set<
     const o = l as Record<string, unknown>
     const name = String(o.name ?? o.labelName ?? o.label_name ?? '')
     const id = o.labelid ?? o.labelId ?? o.id
-    if (id != null && want.has(plain(name))) ids.add(String(id))
+    if (id != null && want.has(plain(name))) ids.add(labelKey(String(id)))
   }
   labelsCache.set(companyId, { at: Date.now(), ids })
   return ids
 }
+/** Id da etiqueta sem o numero do aparelho: a uazapi manda o chat com "554388668233:9" e a lista de etiquetas com
+ *  labelid "9". Comparar o texto inteiro nunca batia, e o filtro por etiqueta nunca marcou ninguem. */
+export const labelKey = (id: string) => id.split(':').pop()!.trim()
+
 /** Etiquetas do chat no payload do webhook (wa_label pode vir como lista ou texto separado por virgula). */
 function chatLabels(chat: Record<string, unknown> | null | undefined): string[] {
   const v = chat?.wa_label ?? chat?.wa_labels ?? chat?.labels
-  if (Array.isArray(v)) return v.map(String)
-  return typeof v === 'string' && v.trim() ? v.split(',').map((x) => x.trim()) : []
+  const list = Array.isArray(v) ? v.map(String) : typeof v === 'string' && v.trim() ? v.split(',') : []
+  return list.map(labelKey).filter(Boolean)
 }
 
 /** Garante a etiqueta na conversa (e na lista de etiquetas da empresa). */
@@ -116,16 +120,38 @@ export async function tagIfPatient(companyId: number, conversationId: number, ph
   }
 }
 
-/** Puxa a agenda agora e etiqueta as conversas que já existem (botão no Cockpit). */
-export async function syncPatientsFromContacts(companyId: number, sb: Sb): Promise<{ contatos: number; marcadas: number }> {
+/** Telefones (chave) das conversas do aparelho que têm alguma das etiquetas de paciente. */
+async function labeledPhones(companyId: number, names: string[]): Promise<Set<string>> {
+  const out = new Set<string>()
+  if (!names.length) return out
+  labelsCache.delete(companyId)
+  const ids = await patientLabelIds(companyId, names)
+  if (!ids.size) return out
+  const uz = await getUazapiForCompany(companyId)
+  for (let offset = 0, page = 0; page < 20; page++) {
+    const j = (await uz.findChats(1000, offset)) as { chats?: unknown[]; pagination?: { hasMore?: boolean; nextOffset?: number } }
+    for (const c of (j.chats ?? []) as Record<string, unknown>[]) {
+      if (!chatLabels(c).some((l) => ids.has(l))) continue
+      const k = phoneKey(String(c.phone ?? c.wa_chatid ?? ''))
+      if (k) out.add(k)
+    }
+    if (!j.pagination?.hasMore) break
+    offset = j.pagination.nextOffset ?? offset + 1000
+  }
+  return out
+}
+
+/** Puxa a agenda e as etiquetas agora e marca as conversas que já existem (botão no Cockpit). */
+export async function syncPatientsFromContacts(companyId: number, sb: Sb): Promise<{ contatos: number; etiquetadas: number; marcadas: number }> {
   const cfg = await pacientesCfg(companyId, sb)
-  if (!cfg?.contatos) return { contatos: 0, marcadas: 0 }
-  const keys = await savedContacts(companyId, true)
+  if (!cfg) return { contatos: 0, etiquetadas: 0, marcadas: 0 }
+  const contatos = cfg.contatos ? await savedContacts(companyId, true) : new Set<string>()
+  const etiquetadas = await labeledPhones(companyId, cfg.etiquetasWa).catch(() => new Set<string>())
   const { data } = await sb.from('conversas_do_whatsapp').select('id,numero_de_telefone').eq('company_id', companyId).limit(5000)
   let marcadas = 0
   for (const c of (data ?? []) as { id: number; numero_de_telefone: string }[]) {
     const k = phoneKey(c.numero_de_telefone)
-    if (k && keys.has(k) && (await addConversationTag(sb, companyId, c.id, cfg.tag))) marcadas++
+    if (k && (contatos.has(k) || etiquetadas.has(k)) && (await addConversationTag(sb, companyId, c.id, cfg.tag))) marcadas++
   }
-  return { contatos: keys.size, marcadas }
+  return { contatos: contatos.size, etiquetadas: etiquetadas.size, marcadas }
 }

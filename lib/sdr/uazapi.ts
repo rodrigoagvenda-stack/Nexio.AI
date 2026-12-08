@@ -364,6 +364,11 @@ export class UazapiClient {
     return this.request('/contacts?contactScope=address_book', { method: 'GET' })
   }
 
+  /** Conversas do aparelho (com wa_label = etiquetas do WhatsApp Business), paginado. */
+  async findChats(limit = 1000, offset = 0): Promise<unknown> {
+    return this.request('/chat/find', { method: 'POST', body: JSON.stringify({ limit, offset }) })
+  }
+
   /** Etiquetas do WhatsApp Business da instancia. */
   async listLabels(): Promise<unknown> {
     return this.request('/labels', { method: 'GET' })
