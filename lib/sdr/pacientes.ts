@@ -142,9 +142,9 @@ async function labeledPhones(companyId: number, names: string[]): Promise<Set<st
 }
 
 /** Puxa a agenda e as etiquetas agora e marca as conversas que já existem (botão no Cockpit). */
-export async function syncPatientsFromContacts(companyId: number, sb: Sb): Promise<{ contatos: number; etiquetadas: number; marcadas: number }> {
+export async function syncPatientsFromContacts(companyId: number, sb: Sb): Promise<{ contatos: number; etiquetadas: number; marcadas: number; chaves: string[] }> {
   const cfg = await pacientesCfg(companyId, sb)
-  if (!cfg) return { contatos: 0, etiquetadas: 0, marcadas: 0 }
+  if (!cfg) return { contatos: 0, etiquetadas: 0, marcadas: 0, chaves: [] }
   const contatos = cfg.contatos ? await savedContacts(companyId, true) : new Set<string>()
   const etiquetadas = await labeledPhones(companyId, cfg.etiquetasWa).catch(() => new Set<string>())
   const { data } = await sb.from('conversas_do_whatsapp').select('id,numero_de_telefone').eq('company_id', companyId).limit(5000)
@@ -153,5 +153,7 @@ export async function syncPatientsFromContacts(companyId: number, sb: Sb): Promi
     const k = phoneKey(c.numero_de_telefone)
     if (k && (contatos.has(k) || etiquetadas.has(k)) && (await addConversationTag(sb, companyId, c.id, cfg.tag))) marcadas++
   }
-  return { contatos: contatos.size, etiquetadas: etiquetadas.size, marcadas }
+  // chaves (DDD + 8 ultimos digitos) de quem e paciente no celular: o Cockpit guarda pra reconhecer quem ainda nao conversou
+  // e tirar do funil os cards que a equipe lancou a mao
+  return { contatos: contatos.size, etiquetadas: etiquetadas.size, marcadas, chaves: [...new Set([...contatos, ...etiquetadas])] }
 }
