@@ -23,6 +23,8 @@ const NIVEL: Record<string, string> = { quente: 'Quente 🔥', morno: 'Morno �
 export const ETAPAS = ['novo', 'qualificado', 'agendado', 'proposta', 'fechado', 'perdido'] as const
 export type CopilotoEtapa = (typeof ETAPAS)[number]
 export type CopilotoLeitura = {
+  /** quem e o contato: so "lead" ganha temperatura e etapa */
+  tipo: 'lead' | 'paciente' | 'interno' | 'engano'
   etapa: CopilotoEtapa
   quando: string | null
   valor: number | null
@@ -34,6 +36,7 @@ export type CopilotoLeitura = {
 const SCHEMA = {
   type: 'object',
   properties: {
+    tipo_contato: { type: 'string', enum: ['lead', 'paciente', 'interno', 'engano'] },
     resumo: { type: 'string' },
     temperatura: { type: 'string', enum: ['quente', 'morno', 'frio', 'indefinido'] },
     motivo_temperatura: { type: 'string' },
@@ -43,7 +46,7 @@ const SCHEMA = {
     motivo_perda: { type: ['string', 'null'] },
     proximo_passo: { type: ['string', 'null'] },
   },
-  required: ['resumo', 'temperatura', 'motivo_temperatura', 'etapa', 'quando', 'valor', 'motivo_perda', 'proximo_passo'],
+  required: ['tipo_contato', 'resumo', 'temperatura', 'motivo_temperatura', 'etapa', 'quando', 'valor', 'motivo_perda', 'proximo_passo'],
   additionalProperties: false,
 } as const
 
@@ -51,6 +54,16 @@ const SCHEMA = {
 export async function copilotoLigado(companyId: number, supabase: Supabase): Promise<boolean> {
   const { data } = await supabase.from('companies').select('features').eq('id', companyId).maybeSingle()
   return Boolean((data?.features as Record<string, unknown> | null)?.copiloto)
+}
+
+/** A conversa veio de anúncio? Meta (meta_ctwa, ctwa_clid ou id do anúncio no referral) ou Google (google_ads ou gclid). */
+async function veioDeAnuncio(
+  conv: { id: number; attribution_source?: string | null; ctwa_clid?: string | null; gclid?: string | null },
+  supabase: Supabase,
+): Promise<boolean> {
+  if (conv.attribution_source === 'meta_ctwa' || conv.attribution_source === 'google_ads' || conv.ctwa_clid || conv.gclid) return true
+  const { data } = await supabase.from('attribution_events').select('id').eq('conversation_id', conv.id).not('ad_id', 'is', null).limit(1)
+  return Boolean(data?.length)
 }
 
 const hojeSP = () => new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', dateStyle: 'full', timeStyle: 'short' }).format(new Date())
@@ -73,11 +86,20 @@ export async function runCopiloto(companyId: number, phone: string, openai: Open
 
     const { data: conv } = await supabase
       .from('conversas_do_whatsapp')
-      .select('id, id_do_lead, nome_do_contato')
+      .select('id, id_do_lead, nome_do_contato, attribution_source, ctwa_clid, gclid, etiquetas')
       .eq('company_id', companyId)
       .eq('numero_de_telefone', phone)
       .maybeSingle()
     if (!conv?.id_do_lead) return true
+
+    // Só lê quem veio de anúncio (Meta Ads ou Google Ads). Rodrigo, 22/12/2026: paciente, equipe, família e
+    // fornecedor viravam "lead quente" com "atendimento falhando". Mesma regra de origem do CRM do Cockpit.
+    if (!(await veioDeAnuncio(conv, supabase))) return true
+    // marcado pela equipe como paciente ou equipe: a palavra da equipe vale mais que a leitura da IA
+    const etiquetas = ((conv.etiquetas as string[] | null) ?? []).map((t) => t.toLowerCase())
+    const { data: feat } = await supabase.from('companies').select('features').eq('id', companyId).maybeSingle()
+    const tagPaciente = String(((feat?.features as { pacientes?: { tag?: string } } | null)?.pacientes?.tag) || 'Paciente').toLowerCase()
+    if (etiquetas.some((t) => t === tagPaciente || t === 'paciente' || t === 'equipe')) return true
 
     const [{ data: lead }, { data: msgsDesc }, { data: company }] = await Promise.all([
       supabase.from('leads').select('id, resumo_ia, contact_name').eq('id', conv.id_do_lead).maybeSingle(),
@@ -131,7 +153,13 @@ export async function runCopiloto(companyId: number, phone: string, openai: Open
 Agora é ${hojeSP()} (horário de Brasília).
 
 Devolva:
-- resumo: até 120 palavras, em tópicos curtos começando com "• ", em português. Quem é o lead (nome, cidade, o que faz, se disse), o que ele quer, o que já foi conversado e combinado, objeções ou dúvidas, e o próximo passo. Só fatos da conversa, nada inventado.
+- tipo_contato (decida ANTES de tudo, pelo conteúdo da conversa):
+  "lead" = quer comprar, contratar ou agendar pela primeira vez (pergunta preço, horário, como funciona);
+  "paciente" = já é cliente: pede receita, retorno, resultado de exame, remarca, paga tratamento em andamento;
+  "interno" = da casa: funcionário, sócio, família, fornecedor, contador; fala de pagamentos de terceiros, links de cobrança, vendas do dia, operação;
+  "engano" = número errado, spam, propaganda, vaga de emprego.
+  Na dúvida entre "lead" e outro, escolha o outro: só é lead quem claramente quer comprar.
+- resumo: até 100 palavras, em tópicos curtos começando com "• ", em português, só com o que importa pra venda: o que a pessoa quer; o que a equipe já fez (preço, condições, horários, dados pedidos); o que a pessoa respondeu; objeções; se parou, em que ponto parou; e quem está devendo a próxima mensagem (a equipe ou a pessoa). NUNCA escreva o que não foi dito (nada de "cidade não informada" ou "profissão não informada"). Só fatos da conversa, nada inventado.
 - temperatura: "quente" (pediu preço/proposta/horário, quer resolver logo, deu sinais claros de compra), "morno" (tem interesse real mas ainda pesquisando, sem urgência ou com objeção aberta), "frio" (só curiosidade, respostas curtas sem engajar, sumiu depois de receber informação, disse que não é agora), "indefinido" (conversa curta demais pra julgar, ex.: só um "oi").
 - motivo_temperatura: uma frase com o porquê, citando o que o lead disse.
 - etapa (onde o lead está HOJE no funil):
@@ -157,11 +185,13 @@ Devolva:
     recordUsage(companyId, acc, supabase, quota.packageId).catch((e) => console.error('[copiloto] uso:', e?.message))
 
     const raw = JSON.parse(completion.choices[0]?.message?.content || '{}') as {
-      resumo?: string; temperatura?: string; motivo_temperatura?: string; etapa?: string; quando?: string | null; valor?: number | null; motivo_perda?: string | null; proximo_passo?: string | null
+      tipo_contato?: string; resumo?: string; temperatura?: string; motivo_temperatura?: string; etapa?: string; quando?: string | null; valor?: number | null; motivo_perda?: string | null; proximo_passo?: string | null
     }
+    const tipo = (['lead', 'paciente', 'interno', 'engano'] as const).find((t) => t === raw.tipo_contato) ?? 'lead'
     const etapa = (ETAPAS as readonly string[]).includes(raw.etapa ?? '') ? (raw.etapa as CopilotoEtapa) : 'novo'
     const quando = etapa === 'agendado' && raw.quando && !Number.isNaN(new Date(raw.quando).getTime()) ? new Date(raw.quando).toISOString() : null
     const leitura: CopilotoLeitura = {
+      tipo,
       etapa: etapa === 'agendado' && !quando ? 'qualificado' : etapa,
       quando,
       valor: etapa === 'fechado' && typeof raw.valor === 'number' && raw.valor > 0 ? raw.valor : null,
@@ -171,13 +201,17 @@ Devolva:
     }
     const patch: Record<string, unknown> = { copiloto: leitura, updated_at: leitura.at }
     if (raw.resumo?.trim()) patch.resumo_ia = raw.resumo.trim()
-    if (raw.temperatura && NIVEL[raw.temperatura]) {
+    if (tipo !== 'lead') {
+      // paciente, equipe ou engano: só o resumo; sem temperatura (o Cockpit não dá nota nem cria card de lead)
+      patch.nivel_interesse = null
+      patch.mql_resumo = null
+    } else if (raw.temperatura && NIVEL[raw.temperatura]) {
       patch.nivel_interesse = NIVEL[raw.temperatura]
       patch.mql_resumo = raw.motivo_temperatura?.trim() || null
     }
     const { error } = await supabase.from('leads').update(patch).eq('id', lead.id).eq('company_id', companyId)
     if (error) console.error(`[copiloto:${companyId}] gravar lead falhou:`, error.message)
-    else console.log(`[copiloto:${companyId}] lead ${lead.id} lido: ${leitura.etapa}, ${raw.temperatura}`)
+    else console.log(`[copiloto:${companyId}] lead ${lead.id} lido: ${tipo}, ${leitura.etapa}, ${raw.temperatura}`)
     return true
   } catch (e: any) {
     console.error(`[copiloto:${companyId}] falhou (${phone}):`, e?.message)
