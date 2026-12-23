@@ -134,6 +134,14 @@ export async function runCopiloto(companyId: number, phone: string, openai: Open
     }))
 
     const nomeLead = lead.contact_name || conv.nome_do_contato || 'Lead'
+    // quem falou por ultimo e calculado aqui, nao deduzido pela IA (ela errava: dizia que a equipe devia resposta
+    // quando quem sumiu foi o lead)
+    const ult = rows[rows.length - 1]
+    const ultLead = [...rows].reverse().find((r) => r.direcao === 'inbound')
+    const dias = (iso: string) => Math.floor((Date.now() - new Date(iso).getTime()) / 86400000)
+    const situacao = !ult ? '' : ult.direcao === 'inbound'
+      ? `A última mensagem é do LEAD (${horaSP(ult.carimbo_de_data_e_hora)}). Quem deve a próxima mensagem é a EQUIPE.`
+      : `A última mensagem é da EQUIPE (${horaSP(ult.carimbo_de_data_e_hora)}). O lead não responde desde ${ultLead ? horaSP(ultLead.carimbo_de_data_e_hora) : 'o início'}${ultLead && dias(ultLead.carimbo_de_data_e_hora) >= 1 ? ` (há ${dias(ultLead.carimbo_de_data_e_hora)} dia${dias(ultLead.carimbo_de_data_e_hora) > 1 ? 's' : ''})` : ''}. Quem deve a próxima mensagem é o LEAD.`
     const linhas = rows.map((r) => {
       const t = (r.metadados as { transcricao?: string } | null)?.transcricao
       const tipo = r.tipo_de_mensagem ?? 'text'
@@ -160,7 +168,7 @@ Devolva:
   "engano" = número errado, spam, propaganda, vaga de emprego.
   Na dúvida entre "lead" e outro, escolha o outro: só é lead quem claramente quer comprar.
 - resumo: até 100 palavras, em tópicos curtos começando com "• ", em português, só com o que importa pra venda: o que a pessoa quer; o que a equipe já fez (preço, condições, horários, dados pedidos); o que a pessoa respondeu; objeções; se parou, em que ponto parou; e quem está devendo a próxima mensagem (a equipe ou a pessoa). NUNCA escreva o que não foi dito (nada de "cidade não informada" ou "profissão não informada"). Só fatos da conversa, nada inventado.
-- temperatura: "quente" (pediu preço/proposta/horário, quer resolver logo, deu sinais claros de compra), "morno" (tem interesse real mas ainda pesquisando, sem urgência ou com objeção aberta), "frio" (só curiosidade, respostas curtas sem engajar, sumiu depois de receber informação, disse que não é agora), "indefinido" (conversa curta demais pra julgar, ex.: só um "oi").
+- temperatura: julgue pelo momento ATUAL da conversa, não pelo que o lead disse lá atrás. Se a equipe falou por último e o lead parou de responder (veja SITUAÇÃO ATUAL), não é "quente": é "morno" se faz menos de 1 dia sem resposta e "frio" se já passou 1 dia ou mais. "quente" (pediu preço/proposta/horário, quer resolver logo, deu sinais claros de compra), "morno" (tem interesse real mas ainda pesquisando, sem urgência ou com objeção aberta), "frio" (só curiosidade, respostas curtas sem engajar, sumiu depois de receber informação, disse que não é agora), "indefinido" (conversa curta demais pra julgar, ex.: só um "oi").
 - motivo_temperatura: uma frase com o porquê, citando o que o lead disse.
 - etapa (onde o lead está HOJE no funil):
   "novo" = só chegou ou ainda não disse o que quer;
@@ -177,7 +185,7 @@ Devolva:
         },
         {
           role: 'user',
-          content: `RESUMO ANTERIOR:\n${lead.resumo_ia?.trim() || '(nenhum)'}\n\nCONVERSA (mais antigas primeiro):\n${linhas.join('\n')}`,
+          content: `RESUMO ANTERIOR:\n${lead.resumo_ia?.trim() || '(nenhum)'}\n\nCONVERSA (mais antigas primeiro):\n${linhas.join('\n')}\n\nSITUAÇÃO ATUAL (calculada pelo sistema, use exatamente isso pra dizer quem deve a próxima mensagem):\n${situacao}`,
         },
       ],
     }, 'copiloto')
