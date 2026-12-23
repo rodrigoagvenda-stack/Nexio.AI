@@ -30,6 +30,9 @@ export type CopilotoLeitura = {
   valor: number | null
   motivo_perda: string | null
   proximo_passo: string | null
+  /** leitura de especialista em vendas: onde travou e o que poderia ter destravado (sem culpar ninguém) */
+  por_que_parou: string | null
+  o_que_teria_ajudado: string | null
   at: string
 }
 
@@ -45,8 +48,10 @@ const SCHEMA = {
     valor: { type: ['number', 'null'] },
     motivo_perda: { type: ['string', 'null'] },
     proximo_passo: { type: ['string', 'null'] },
+    por_que_parou: { type: ['string', 'null'] },
+    o_que_teria_ajudado: { type: ['string', 'null'] },
   },
-  required: ['tipo_contato', 'resumo', 'temperatura', 'motivo_temperatura', 'etapa', 'quando', 'valor', 'motivo_perda', 'proximo_passo'],
+  required: ['tipo_contato', 'resumo', 'temperatura', 'motivo_temperatura', 'etapa', 'quando', 'valor', 'motivo_perda', 'proximo_passo', 'por_que_parou', 'o_que_teria_ajudado'],
   additionalProperties: false,
 } as const
 
@@ -181,7 +186,9 @@ Devolva:
 - quando: só se etapa = "agendado": data e hora combinadas em ISO 8601 com fuso de Brasília (ex.: 2026-11-27T14:30:00-03:00). Senão null.
 - valor: só se etapa = "fechado" e o valor fechado aparece na conversa (número, em reais). Senão null.
 - motivo_perda: só se etapa = "perdido": o motivo em poucas palavras. Senão null.
-- proximo_passo: o que a equipe deveria fazer agora, em uma frase curta. null se não houver.`,
+- proximo_passo: o que a equipe deveria fazer agora, em uma frase curta. null se não houver.
+- por_que_parou: só pra "lead" que não agendou nem fechou. Leia como especialista em vendas: em que ponto exato a conversa travou e o motivo provável, pelo que está na conversa (ex.: "parou depois de receber o preço de R$ 630", "parou quando pediram CPF e data de nascimento"). Uma frase. null se agendou, fechou ou a conversa ainda está andando.
+- o_que_teria_ajudado: só quando por_que_parou não é null. Uma iniciativa concreta de vendas que poderia ter destravado, sem culpar ninguém (ex.: "oferecer dois horários antes de pedir os dados", "mostrar o que está incluso antes do valor"). Uma frase, prática, que a equipe consiga fazer na próxima conversa.`,
         },
         {
           role: 'user',
@@ -193,7 +200,7 @@ Devolva:
     recordUsage(companyId, acc, supabase, quota.packageId).catch((e) => console.error('[copiloto] uso:', e?.message))
 
     const raw = JSON.parse(completion.choices[0]?.message?.content || '{}') as {
-      tipo_contato?: string; resumo?: string; temperatura?: string; motivo_temperatura?: string; etapa?: string; quando?: string | null; valor?: number | null; motivo_perda?: string | null; proximo_passo?: string | null
+      tipo_contato?: string; resumo?: string; temperatura?: string; motivo_temperatura?: string; etapa?: string; quando?: string | null; valor?: number | null; motivo_perda?: string | null; proximo_passo?: string | null; por_que_parou?: string | null; o_que_teria_ajudado?: string | null
     }
     const tipo = (['lead', 'paciente', 'interno', 'engano'] as const).find((t) => t === raw.tipo_contato) ?? 'lead'
     const etapa = (ETAPAS as readonly string[]).includes(raw.etapa ?? '') ? (raw.etapa as CopilotoEtapa) : 'novo'
@@ -205,6 +212,8 @@ Devolva:
       valor: etapa === 'fechado' && typeof raw.valor === 'number' && raw.valor > 0 ? raw.valor : null,
       motivo_perda: etapa === 'perdido' ? raw.motivo_perda?.trim() || null : null,
       proximo_passo: raw.proximo_passo?.trim() || null,
+      por_que_parou: tipo === 'lead' ? raw.por_que_parou?.trim() || null : null,
+      o_que_teria_ajudado: tipo === 'lead' ? raw.o_que_teria_ajudado?.trim() || null : null,
       at: new Date().toISOString(),
     }
     const patch: Record<string, unknown> = { copiloto: leitura, updated_at: leitura.at }
